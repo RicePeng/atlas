@@ -574,7 +574,7 @@ def test_check_e2e_runs_with_scripts_dir_as_cwd(monkeypatch) -> None:
             f"  app_base_url: {_live_base()}\n", encoding="utf-8")
         captured: dict = {}
 
-        def fake_run(cmd, cwd, timeout=1800, shell=False):
+        def fake_run(cmd, cwd, timeout=1800, shell=False, env=None):
             captured["cmd"] = cmd
             captured["cwd"] = Path(cwd)
             return 1, "1 passed"

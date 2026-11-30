@@ -253,6 +253,29 @@ def staged_paths(root: Path) -> set[str]:
     return {p.decode("utf-8", errors="surrogateescape") for p in raw.split(b"\0") if p}
 
 
+def _index_matches_worktree(root: Path, rel: str) -> bool | None:
+    """index 与工作树是否同一内容。
+
+    `True`/`False` = 可判定；`None` = Git 判不了（非 git 仓、超时等）。
+
+    比对两侧的 **Git 对象 ID**，不比原始字节：索引 blob 已过 clean filter
+    （`core.autocrlf` / `eol`），Windows 上同一内容在工作树是 CRLF、在索引是 LF
+    ⇒ 逐字节比对会把「干净的检出」误报成不一致。
+    """
+    try:
+        index = subprocess.run(["git", "rev-parse", "--verify", "-q", f":{rel}"],
+                               cwd=str(root), capture_output=True, text=True, timeout=60)
+        worktree = subprocess.run(["git", "hash-object", f"--path={rel}", "--", rel],
+                                  cwd=str(root), capture_output=True, text=True, timeout=60)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if worktree.returncode != 0:
+        return None
+    if index.returncode != 0:
+        return False if (root / rel).is_file() else None
+    return index.stdout.strip() == worktree.stdout.strip()
+
+
 def index_worktree_findings(root: Path, source: dict, artifact_paths: set[str]) -> list[str]:
     findings: list[str] = []
     for item in source.get("implementation_files", []):
@@ -261,26 +284,21 @@ def index_worktree_findings(root: Path, source: dict, artifact_paths: set[str]) 
             if (Path(root) / rel).exists() or (Path(root) / rel).is_symlink():
                 findings.append(f"删除路径仍在工作树：{rel}")
             continue
-        try:
-            index_bytes = _git_bytes(root, "show", f":{rel}")
-        except BackflowError:
-            findings.append(f"无法读取 index blob：{rel}")
-            continue
         path = Path(root) / rel
         if not path.is_file() or path.is_symlink():
             findings.append(f"实现路径不是普通工作树文件：{rel}")
             continue
-        if index_bytes != path.read_bytes():
+        if _index_matches_worktree(root, rel) is False:
             findings.append(f"index/worktree 不一致：{rel}")
     for rel in sorted(artifact_paths):
         path = Path(root) / rel
         if not path.is_file() or path.is_symlink():
             findings.append(f"回推产物不是普通工作树文件：{rel}")
             continue
-        try:
-            if _git_bytes(root, "show", f":{rel}") != path.read_bytes():
-                findings.append(f"回推产物 index/worktree 不一致：{rel}")
-        except BackflowError:
+        matched = _index_matches_worktree(root, rel)
+        if matched is False:
+            findings.append(f"回推产物 index/worktree 不一致：{rel}")
+        elif matched is None:
             findings.append(f"回推产物未暂存：{rel}")
     return findings
 
